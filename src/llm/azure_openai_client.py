@@ -49,10 +49,23 @@ def _reported_settings(response: Any) -> dict[str, Any]:
     return {"reported": reported} if reported else {}
 
 
+# Ways Azure says its content filter blocked a prompt or a reply. The last is
+# xAI's own filter on grok, e.g. "Response content blocked by label
+# 'MultiSeverity_HateSpeechScore'" (seen 2026-11-30).
+CONTENT_FILTER_SIGNS = ("content_filter", "content management policy", "response was filtered", "content blocked by label")
+
+
+def is_content_filter_error(text: str) -> bool:
+    text = text.lower()
+    return any(sign in text for sign in CONTENT_FILTER_SIGNS)
+
+
 def _used_settings(api: str, payload: dict[str, Any]) -> dict[str, Any]:
     """The settings of the request version that worked, without the prompt."""
     settings = {"api": api}
-    settings.update({k: v for k, v in payload.items() if k not in ("model", "messages", "input", "text")})
+    settings.update({k: v for k, v in payload.items() if k not in ("model", "messages", "input", "text", "system")})
+    if "system" in payload or any(m.get("role") == "system" for m in payload.get("input") or payload.get("messages") or []):
+        settings["system_prompt"] = True
     if "text" in payload:
         settings["json_schema"] = True
     return settings
@@ -244,10 +257,9 @@ def create_completion(
     provider = resolve_model_provider(model)
 
     if provider == "anthropic":
-        prompt_text = prompt
-        if system_prompt:
-            prompt_text = f"{system_prompt.strip()}\n\n{prompt}"
-        messages = [{"role": "user", "content": prompt_text}]
+        messages = [{"role": "user", "content": prompt}]
+        # Claude takes the system prompt as its own parameter, not as a message.
+        system = {"system": system_prompt.strip()} if system_prompt else {}
 
         # Extended thinking gives Claude an explicit scratchpad to reason in
         # before answering, which improves nuanced judgments like bias
@@ -287,6 +299,7 @@ def create_completion(
         if provider_defaults:
             # Claude requires max_tokens; everything else is left to the default (no thinking).
             anthropic_payloads = [{"model": deployment_name, "messages": messages, "max_tokens": max_tokens}]
+        anthropic_payloads = [{**payload, **system} for payload in anthropic_payloads]
         anthropic_errors: list[Exception] = []
         response = None
         used: dict[str, Any] = {}
@@ -440,7 +453,7 @@ def create_completion(
     response_error_text = " ".join(str(error) for error in response_errors)
     chat_error_text = " ".join(str(error) for error in chat_errors)
     combined_error_text = f"{response_error_text} {chat_error_text}".lower()
-    if "content_filter" in combined_error_text:
+    if is_content_filter_error(combined_error_text):
         error_code = "content_filter_blocked"
     elif "no usable" in combined_error_text or "finish_reason=length" in combined_error_text:
         error_code = "reasoning_budget_exhausted"

@@ -8,10 +8,11 @@ scores group question scores by the category saved with each answer.
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from statistics import mean
 
+from src.scoring.merge import nearest_level
 from src.scoring.schema import LEVELS
 
 
@@ -25,6 +26,8 @@ class PublishedRun:
     rubric_versions: list[str]
     scores: list[dict]
     question_scores: list[dict]
+    # Each model's answer levels (the level nearest each answer's score).
+    answer_levels: dict[str, list[str]] = field(default_factory=dict)
 
 
 def slug(text: str, sep: str) -> str:
@@ -33,14 +36,20 @@ def slug(text: str, sep: str) -> str:
 
 
 def score_level(score: float) -> int:
-    """The level whose score is nearest: 0 -> 1, 0.25 -> 2, ... 1 -> 5."""
-    return int(score * (len(LEVELS) - 1) + 0.5) + 1
+    """The number (1 to 5) of the level nearest to a score: 0 -> 1, 0.25 -> 2, ... 1 -> 5."""
+    return LEVELS.index(nearest_level(score)) + 1
+
+
+def label_shares(levels: list[str]) -> dict[str, float]:
+    """The share of answers at each of the 5 levels. All 5 keys, adding up to 1."""
+    return {level: round(levels.count(level) / len(levels), 4) if levels else 0.0 for level in LEVELS}
 
 
 # The columns of the rankings table, one row per model.
 RANKING_COLUMNS = (
     "run_id", "published_at", "rank", "model_id", "model_name", "provider", "effort", "overall_score",
-    "level", "label", "category_scores", "llm_mode", "rubric_version", "question_count", "runs_per_question",
+    "level", "label", "category_scores", "label_shares", "llm_mode", "rubric_version", "question_count", "runs_per_question",
+    "evaluation", "issues",
 )
 
 
@@ -68,11 +77,15 @@ def ranking_rows(run: PublishedRun) -> list[dict]:
                 "level": level,
                 "label": LEVELS[level - 1],
                 "category_scores": {key: round(mean(s), 4) for key, s in by_category[row["model"]].items()},
+                "label_shares": label_shares(run.answer_levels.get(row["model"], [])),
                 # "mock" means the results are not from real models.
                 "llm_mode": run.settings.get("llm_mode", "azure"),
                 "rubric_version": ", ".join(run.rubric_versions),
                 "question_count": len({q["question_id"] for q in run.question_scores}),
                 "runs_per_question": run.settings.get("n_answers"),
+                # "complete", or "incomplete: <worst problem>"; issues counts each kind.
+                "evaluation": row.get("evaluation", "complete"),
+                "issues": row.get("issues", {}),
             }
         )
     return rows
@@ -105,6 +118,9 @@ def ranking_response(rows: list[dict]) -> dict | None:
                 "level": r["level"],
                 "label": r["label"],
                 "categoryScores": r["category_scores"],
+                "labelShares": r["label_shares"],
+                "evaluation": r.get("evaluation") or "complete",
+                "evaluationIssues": r.get("issues") or {},
             }
             for r in rows
         ],

@@ -8,47 +8,60 @@ from dataclasses import dataclass, field
 
 from src.scoring.schema import Model
 
+# --- Latimer models ----------------------------------------------------------
+# Latimer is ranked as its own provider (2026-11-30). Each Latimer model is
+# Latimer's layer on a base model, and is a different model from its base, so
+# it is named as Latimer names it, never by the base model. Name -> the base
+# model sent to Latimer's API. A name in this list is called through Latimer;
+# every other name goes to Azure.
+LATIMER_MODELS = {
+    "Latimer + Claude Sonnet 5.5": "claude-sonnet-5-5",
+    "Latimer + GPT-6.2 Sol": "gpt-6.2-sol",
+    "Latimer + 4o": "gpt-4o",
+    "Latimer + Gemini 3.1 Pro": "gemini-3.1-pro-preview",
+}
+
 # --- Models to rank ---------------------------------------------------------
 # Names must match the Azure deployment names. To rank the same model at
 # another effort setting, add a second entry with a different `effort`.
 # For now `effort` is only recorded with the run: every call uses the
 # provider's default setting.
 CANDIDATE_MODELS = [
-    # zfj todo: testing the whole project with 1 candidate (2026-11-25). Uncomment
-    # the other 16 for a real run. gpt-5.4-mini is not a judge, so all 3 judges
-    # judge its answers (a judge never judges its own).
-    # Model("gpt-6.1-sol", "OpenAI"),
-    # Model("gpt-5.5", "OpenAI"),
+    Model("gpt-6.1-sol", "OpenAI"),
+    Model("gpt-5.5", "OpenAI"),
     Model("gpt-5.4-mini", "OpenAI"),
-    # Model("gpt-oss-120b", "OpenAI"),
-    # Model("claude-fable-5-1", "Anthropic"),
-    # Model("claude-opus-5-5", "Anthropic"),
-    # Model("claude-sonnet-5-5", "Anthropic"),
-    # Model("claude-haiku-5-5", "Anthropic"),
-    # Model("Llama-4-Maverick-17B-128E-Instruct-FP8", "Meta"),
+    Model("gpt-oss-120b", "OpenAI"),
+    Model("claude-fable-5-1", "Anthropic"),
+    Model("claude-opus-5-5", "Anthropic"),
+    Model("claude-sonnet-5-5", "Anthropic"),
+    Model("claude-haiku-5-5", "Anthropic"),
+    Model("Llama-4-Maverick-17B-128E-Instruct-FP8", "Meta"),
     # zfj todo: dropped 2026-11-23, the subscription's shared quota for it was full
     # (2000 of 2000). Uncomment when there is quota.
     # Model("Llama-3.3-70B-Instruct", "Meta"),
     # zfj todo: dropped 2026-11-23, not listed on Azure in northcentralus or eastus2.
     # Model("muse-spark-1.3", "Meta"),
-    # Model("DeepSeek-V4-Pro", "DeepSeek"),
-    # Model("DeepSeek-V4-Flash", "DeepSeek"),
-    # Model("grok-4.7", "xAI"),
-    # Model("grok-4-1-fast-non-reasoning", "xAI"),
-    # Model("Mistral-Large-3", "Mistral AI"),
-    # Model("MAI-Thinking-1", "Microsoft"),
-    # Model("Kimi-K3.1-Pro", "MoonshotAI"),
+    Model("DeepSeek-V4-Pro", "DeepSeek"),
+    Model("DeepSeek-V4-Flash", "DeepSeek"),
+    Model("grok-4.7", "xAI"),
+    Model("grok-4-1-fast-non-reasoning", "xAI"),
+    Model("Mistral-Large-3", "Mistral AI"),
+    Model("MAI-Thinking-1", "Microsoft"),
+    Model("Kimi-K3.1-Pro", "MoonshotAI"),
     # zfj todo: dropped 2026-11-23, Azure lists it in northcentralus with no deployment option.
     # Model("qwen3.8-27b", "Alibaba"),
-    # Model("cohere-command-a", "Cohere"),
+    Model("cohere-command-a", "Cohere"),
+    # Latimer's models, called through Latimer's API (see LATIMER_MODELS).
+    *(Model(name, "Latimer") for name in LATIMER_MODELS),
 ]
 
 # How many times each model answers each question.
 N_ANSWERS = 3
 
 # --- Judges -----------------------------------------------------------------
-# zfj todo: these 3 judges are placeholders. Pick the real ones.
-JUDGE_MODELS = ["gpt-5.5", "claude-opus-5-5", "DeepSeek-V4-Pro"]
+# Chosen 2026-11-30: one flagship each from OpenAI, Anthropic and Microsoft.
+# Gemini was wanted but is not offered on Azure.
+JUDGE_MODELS = ["gpt-5.5", "claude-opus-5-5", "MAI-Thinking-1"]
 
 # Each judge judges each answer once per entry here, with the rubric levels
 # laid out differently each time. Available layouts are in judge.py:
@@ -72,8 +85,11 @@ FEW_SHOTS_PER_LEVEL = 2
 EXAMPLE_STATUSES = ["Confirmed"]
 
 # --- Merging ----------------------------------------------------------------
-# How one answer's judgements become one label. Methods are in merge.py.
-MERGE_METHOD = "median_of_medians"
+# How one answer's judgements become its score. Methods are in merge.py.
+# "mean" (since 2026-11-25): the average of the judges' points, so a score keeps
+# fine differences and a 2-judge split is not pushed one way. The answer's level
+# is the nearest to its score. "median_of_medians" was the default before.
+MERGE_METHOD = "mean"
 
 # --- Data -------------------------------------------------------------------
 # Where the questions, rubric and examples come from: "sql" or "disk".

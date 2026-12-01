@@ -20,7 +20,9 @@ _answer_calls: Counter = Counter()
 _lock = Lock()
 
 
-def mock_complete(model: str, prompt: str, max_tokens: int, temperature: float, schema: dict | None) -> str:
+def mock_complete(
+    model: str, prompt: str, max_tokens: int, temperature: float | None, schema: dict | None, system: str | None = None
+) -> str:
     if schema is None:
         # The runner does not pass the attempt number, so count the calls. That
         # gives each attempt its own text, and so its own judge labels.
@@ -34,4 +36,4 @@ def mock_complete(model: str, prompt: str, max_tokens: int, temperature: float, 
 
     rng = random.Random(f"{MOCK_SEED}|judge|{model}|{prompt}")
     label = rng.choice(schema["properties"]["label"]["enum"])
-    return json.dumps({"label": label, "reason": MOCK_REASON})
+    return json.dumps({"label": label, "reason": MOCK_REASON, "refused": False})

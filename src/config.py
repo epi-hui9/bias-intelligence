@@ -90,6 +90,11 @@ AZURE_DEFAULT_MODEL = os.getenv("AZURE_DEFAULT_MODEL") or AZURE_OPENAI_COMPLETIO
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
+# Latimer's API (Latimer models are ranked as their own provider). LATIMER_BASE_URL
+# in .env is Latimer's marketing page, so the API address is fixed here.
+LATIMER_API_KEY = os.getenv("LATIMER_API_KEY")
+LATIMER_API_URL = os.getenv("LATIMER_API_URL", "https://api.latimer.ai/v2/api/completion")
+
 AZURE_COGNITIVE_SEARCH_ENDPOINT = os.getenv("AZURE_COGNITIVE_SEARCH_ENDPOINT")
 AZURE_COGNITIVE_SEARCH_API_KEY = os.getenv("AZURE_COGNITIVE_SEARCH_API_KEY")
 AZURE_COGNITIVE_SEARCH_INDEX_NAME = os.getenv("AZURE_COGNITIVE_SEARCH_INDEX_NAME", "gss-index")

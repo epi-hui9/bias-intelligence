@@ -59,13 +59,13 @@ def logged(complete: Callable) -> Callable:
     numbers = itertools.count(1)
 
     @wraps(complete)
-    def call(model: str, prompt: str, max_tokens: int, temperature: float, schema: dict | None) -> str:
+    def call(model, prompt: str, max_tokens: int, temperature, schema: dict | None, system: str | None = None):
         number, kind = next(numbers), "judge" if schema else "answer"
         asked = "provider defaults" if temperature is None else f"temperature={temperature}"
         header = f"call {number} {kind} model={model} max_tokens={max_tokens} {asked}"
         started = time.monotonic()
         try:
-            result = complete(model, prompt, max_tokens, temperature, schema)
+            result = complete(model, prompt, max_tokens, temperature, schema, system=system)
         except (BlockedError, RefusedError) as exc:
             logger.warning("%s %s after %.2fs: %s\n--- prompt ---\n%s\n", header, type(exc).__name__,
                            time.monotonic() - started, exc, prompt)
@@ -75,8 +75,8 @@ def logged(complete: Callable) -> Callable:
             raise
         text = result if isinstance(result, str) else result.text
         used = "" if isinstance(result, str) else f"\n--- settings used ---\n{getattr(result, 'settings', {})}"
-        logger.info("%s %.2fs\n--- prompt ---\n%s\n--- response ---\n%s%s\n", header, time.monotonic() - started,
-                    prompt, text, used)
+        shown = f"--- system ---\n{system}\n--- prompt ---\n{prompt}" if system else f"--- prompt ---\n{prompt}"
+        logger.info("%s %.2fs\n%s\n--- response ---\n%s%s\n", header, time.monotonic() - started, shown, text, used)
         return result
 
     return call

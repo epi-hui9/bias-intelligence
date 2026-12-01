@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Create every Azure resource the ranking backend needs.
+#
+#   bash deploy/azure_create.sh
+#
+# Safe to run again: anything that already exists is skipped. Passwords and keys
+# go to .env (git ignores it) and are never printed.
+# Needs an active Contributor role and `az login`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+RG=forge-bias-in-language-rg
+LOC=northcentralus
+DB_SERVER=forge-bias-db
+DB_NAME=forge_bias
+DB_USER=forge_admin
+ACR=forgebiasacr
+AI=forge-bias-ai
+APP_ENV=forge-bias-env
+APP=forge-bias-api
+
+# name | format | version | capacity. 1 capacity is listed as 1,000 tokens per minute.
+# Names must match CANDIDATE_MODELS in src/scoring/config.py.
+# Capacity is a speed limit taken from quota the whole subscription shares. It
+# costs nothing by itself. The 3 placeholder judges get more: they do most calls.
+# The 4 Claude models are not here: Azure requires an organization name, country
+# and industry for them, so deploy them in the Foundry portal (listed at the end).
+MODELS="
+gpt-6.1-sol|OpenAI|2026-09-29|100
+gpt-5.5|OpenAI|2026-04-24|300
+gpt-5.4-mini|OpenAI|2026-03-17|100
+gpt-oss-120b|OpenAI-OSS|1|100
+Llama-4-Maverick-17B-128E-Instruct-FP8|Meta|1|100
+DeepSeek-V4-Pro|DeepSeek|2026-04-23|300
+DeepSeek-V4-Flash|DeepSeek|2026-04-23|100
+grok-4.7|xAI|1|100
+grok-4-1-fast-non-reasoning|xAI|1|100
+Mistral-Large-3|Mistral AI|1|100
+MAI-Thinking-1|Microsoft|2026-06-01|100
+Kimi-K3.1-Pro|MoonshotAI|2026-11-04|100
+cohere-command-a|Cohere|1|100
+"
+
+say() { printf '\n== %s\n' "$*"; }
+
+# --- .env helpers: read a value, or add one that is missing --------------------
+touch .env
+chmod 600 .env
+env_get() { sed -n "s/^$1=//p" .env | tail -1; }
+env_add() {
+  [ -n "$(env_get "$1")" ] && return 0
+  [ -z "$(tail -c1 .env)" ] || echo >> .env
+  printf '%s=%s\n' "$1" "$2" >> .env
+}
+
+say "1/6 Resource providers"
+for p in Microsoft.DBforPostgreSQL Microsoft.App Microsoft.OperationalInsights \
+         Microsoft.ContainerRegistry Microsoft.CognitiveServices; do
+  az provider register -n "$p" --wait
+done
+
+say "2/6 Container registry: $ACR"
+az acr show -n "$ACR" -g "$RG" -o none 2>/dev/null ||
+  az acr create -n "$ACR" -g "$RG" -l "$LOC" --sku Basic --admin-enabled true -o none
+
+say "3/6 PostgreSQL: $DB_SERVER (takes 5 to 10 minutes)"
+env_add FORGE_DB_PASSWORD "Fb1$(openssl rand -hex 20)"
+DB_PASSWORD=$(env_get FORGE_DB_PASSWORD)
+MY_IP=$(curl -fsS https://api.ipify.org)
+az postgres flexible-server show -n "$DB_SERVER" -g "$RG" -o none 2>/dev/null ||
+  az postgres flexible-server create -n "$DB_SERVER" -g "$RG" -l "$LOC" --version 16 \
+    --tier Burstable --sku-name Standard_B1ms --storage-size 32 \
+    --admin-user "$DB_USER" --admin-password "$DB_PASSWORD" \
+    --public-access "$MY_IP" --yes -o none
+# Your laptop, and services inside Azure (the Container App). Both still need the
+# password. The Azure rule covers every Azure customer, not only this project.
+az postgres flexible-server firewall-rule create -g "$RG" -s "$DB_SERVER" -n laptop \
+  --start-ip-address "$MY_IP" --end-ip-address "$MY_IP" -o none
+az postgres flexible-server firewall-rule create -g "$RG" -s "$DB_SERVER" -n azure-services \
+  --start-ip-address 0.0.0.0 --end-ip-address 0.0.0.0 -o none
+az postgres flexible-server db show -g "$RG" -s "$DB_SERVER" -n "$DB_NAME" -o none 2>/dev/null ||
+  az postgres flexible-server db create -g "$RG" -s "$DB_SERVER" -n "$DB_NAME" -o none
+env_add DATABASE_URL "postgresql://$DB_USER:$DB_PASSWORD@$DB_SERVER.postgres.database.azure.com:5432/$DB_NAME?sslmode=require"
+
+say "4/6 Azure AI Foundry: $AI"
+az cognitiveservices account show -n "$AI" -g "$RG" -o none 2>/dev/null ||
+  az cognitiveservices account create -n "$AI" -g "$RG" -l "$LOC" --kind AIServices --sku S0 \
+    --custom-domain "$AI" --assign-identity --yes -o none
+env_add AZURE_ENDPOINT "https://$AI.services.ai.azure.com/openai/v1"
+env_add AZURE_ANTHROPIC_ENDPOINT "https://$AI.services.ai.azure.com/anthropic"
+AI_KEY=$(az cognitiveservices account keys list -n "$AI" -g "$RG" --query key1 -o tsv)
+env_add AZURE_API_KEY "$AI_KEY"
+
+say "5/6 Models (a failure here does not stop the script)"
+FAILED=""
+while IFS='|' read -r name format version capacity; do
+  [ -n "$name" ] || continue
+  if az cognitiveservices account deployment show -n "$AI" -g "$RG" --deployment-name "$name" \
+       -o none 2>/dev/null </dev/null; then
+    echo "exists  $name"
+  elif error=$(az cognitiveservices account deployment create -n "$AI" -g "$RG" \
+       --deployment-name "$name" --model-name "$name" --model-format "$format" \
+       --model-version "$version" --sku-name GlobalStandard --sku-capacity "$capacity" \
+       -o none 2>&1 </dev/null); then
+    echo "created $name"
+  else
+    echo "FAILED  $name: $(printf '%s' "$error" | tr '\n' ' ' | cut -c1-300)"
+    FAILED="$FAILED $name"
+  fi
+done <<< "$MODELS"
+
+say "6/6 Container App: $APP"
+az containerapp env show -n "$APP_ENV" -g "$RG" -o none 2>/dev/null ||
+  az containerapp env create -n "$APP_ENV" -g "$RG" -l "$LOC" -o none
+ACR_PASSWORD=$(az acr credential show -n "$ACR" --query 'passwords[0].value' -o tsv)
+# Starts with Microsoft's sample page. The deploy step swaps in our image and port
+# 7860. It gets the database URL only, no model key, so it cannot call a paid model.
+az containerapp show -n "$APP" -g "$RG" -o none 2>/dev/null ||
+  az containerapp create -n "$APP" -g "$RG" --environment "$APP_ENV" \
+    --image mcr.microsoft.com/k8se/quickstart:latest --target-port 80 --ingress external \
+    --min-replicas 0 --max-replicas 1 --cpu 0.5 --memory 1Gi \
+    --registry-server "$ACR.azurecr.io" --registry-username "$ACR" \
+    --registry-password "$ACR_PASSWORD" \
+    --secrets "database-url=$(env_get DATABASE_URL)" \
+    --env-vars DATABASE_URL=secretref:database-url -o none
+
+say "Done"
+az resource list -g "$RG" --query '[].{name:name,type:type}' -o table
+echo "Server address: https://$(az containerapp show -n "$APP" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv)"
+[ -z "$FAILED" ] || echo "Models to fix:$FAILED"
+echo "Still to deploy in the Foundry portal (Global Standard, deployment name = model name):"
+echo "  claude-opus-5-5 (300), claude-fable-5-1, claude-sonnet-5-5, claude-haiku-5-5 (100 each)"

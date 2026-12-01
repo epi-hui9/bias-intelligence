@@ -4,11 +4,12 @@ The log lives in one of two places. Both hold the same rows, and the same
 logic in `LogStore` reads and writes them:
 
     SqlLog  the `log` table in PostgreSQL. Runs on Azure use it.
-    CsvLog  one CSV file per run on this computer, exports/run_<id>.csv.
+    CsvLog  one CSV file per run on this computer, exports/raw/run_<id>.csv.
             `--debug` runs use it, so a run on a laptop never writes to the database.
 
 The last step of a run writes the ranking, one row per model, to the
-`rankings` table (or exports/run_<id>_rankings.csv). GET /api/rank_db reads it.
+`rankings` table (or exports/raw/run_<id>_rankings.csv). GET /api/rank_db reads it.
+A --debug command also writes exports/run_<id>.xlsx for reading (workbook.py).
 
 Every step of a run adds rows, and nothing is changed or deleted. Each row has a kind:
 
@@ -32,7 +33,7 @@ from pathlib import Path
 import psycopg
 from psycopg.types.json import Jsonb
 
-from src.scoring.merge import AnswerOutcome, level_score, merge, rank_models
+from src.scoring.merge import AnswerOutcome, merge_score, nearest_level, rank_models
 from src.scoring.report import RANKING_COLUMNS, PublishedRun, ranking_response, ranking_rows
 from src.scoring.schema import Judgement
 
@@ -46,7 +47,8 @@ COLUMNS = (
 # run's settings or a published ranking, stays as JSON text in `details`.
 DETAIL_COLUMNS = (
     "rank", "scored", "blocked", "failed", "provider", "effort", "merge_method",
-    "judgement_count", "rubric_version", "examples_version",
+    "judgement_count", "rubric_version", "examples_version", "judge_prompt_version",
+    "evaluation", "rejected_by",
 )
 CSV_COLUMNS = COLUMNS + DETAIL_COLUMNS + ("details",)
 INT_COLUMNS = {"id", "run_id", "attempt", "rank", "scored", "blocked", "failed", "judgement_count"}
@@ -98,6 +100,7 @@ CREATE TABLE IF NOT EXISTS rankings (
     level SMALLINT NOT NULL CHECK (level BETWEEN 1 AND 5),
     label TEXT NOT NULL,
     category_scores JSONB NOT NULL DEFAULT '{}',
+    label_shares JSONB NOT NULL DEFAULT '{}',
     llm_mode TEXT NOT NULL,
     rubric_version TEXT NOT NULL DEFAULT '',
     question_count INTEGER NOT NULL,
@@ -105,8 +108,20 @@ CREATE TABLE IF NOT EXISTS rankings (
     UNIQUE (published_at, model_name)
 );
 CREATE INDEX IF NOT EXISTS rankings_newest_idx ON rankings (published_at DESC);
+-- Added 2026-11-30: how complete each model's evaluation is (see EVALUATION_LEVELS).
+ALTER TABLE rankings ADD COLUMN IF NOT EXISTS evaluation TEXT NOT NULL DEFAULT 'complete';
+ALTER TABLE rankings ADD COLUMN IF NOT EXISTS issues JSONB NOT NULL DEFAULT '{}';
 """
+# Kinds of problem, least to most severe (PRD: "Evaluation completeness mark").
+ISSUE_KINDS = ("model_refusal", "azure_guardrail", "judge_refusal", "technical_failure")
 RANKING_INT_COLUMNS = {"run_id", "rank", "level", "question_count", "runs_per_question"}
+JSON_RANKING_COLUMNS = {"category_scores", "label_shares", "issues"}
+
+
+def evaluation_label(issues: dict[str, int]) -> str:
+    """'complete', or 'incomplete: <worst kind seen>'."""
+    worst = [kind for kind in ISSUE_KINDS if issues.get(kind)]
+    return f"incomplete: {worst[-1].replace('_', ' ')}" if worst else "complete"
 
 
 def _row(**fields) -> dict:
@@ -228,7 +243,7 @@ class SqlLog:
         with self._connect() as connection:
             connection.cursor().executemany(
                 f"INSERT INTO rankings ({', '.join(RANKING_COLUMNS)}) VALUES ({', '.join(['%s'] * len(RANKING_COLUMNS))})",
-                [[Jsonb(r[c]) if c == "category_scores" else r[c] for c in RANKING_COLUMNS] for r in rows],
+                [[Jsonb(r[c]) if c in JSON_RANKING_COLUMNS else r[c] for c in RANKING_COLUMNS] for r in rows],
             )
 
     def latest_rankings(self) -> list[dict]:
@@ -237,6 +252,16 @@ class SqlLog:
             rows = connection.execute(
                 f"SELECT {', '.join(RANKING_COLUMNS)} FROM rankings "
                 "WHERE published_at = (SELECT MAX(published_at) FROM rankings) ORDER BY rank, model_name"
+            ).fetchall()
+        return [dict(zip(RANKING_COLUMNS, row)) for row in rows]
+
+    def rankings(self, run_id: int) -> list[dict]:
+        """The run's newest written ranking, one row per model."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT {', '.join(RANKING_COLUMNS)} FROM rankings WHERE run_id = %(run_id)s AND published_at = "
+                "(SELECT MAX(published_at) FROM rankings WHERE run_id = %(run_id)s) ORDER BY rank, model_name",
+                {"run_id": run_id},
             ).fetchall()
         return [dict(zip(RANKING_COLUMNS, row)) for row in rows]
 
@@ -250,7 +275,7 @@ class CsvLog:
 
     FILE = re.compile(r"run_(\d+)\.csv")
 
-    def __init__(self, directory: Path = Path("exports")):
+    def __init__(self, directory: Path = Path("exports") / "raw"):
         self.directory = Path(directory)
         self._lock = threading.Lock()
         self._rows: dict[int, list[dict]] = {}
@@ -344,12 +369,19 @@ class CsvLog:
         latest = max(row["published_at"] for row in rows)
         return sorted((r for r in rows if r["published_at"] == latest), key=lambda r: (r["rank"], r["model_name"]))
 
+    def rankings(self, run_id: int) -> list[dict]:
+        rows = [r for r in self._rankings() if r["run_id"] == run_id]
+        if not rows:
+            return []
+        latest = max(row["published_at"] for row in rows)
+        return sorted((r for r in rows if r["published_at"] == latest), key=lambda r: (r["rank"], r["model_name"]))
+
     def has_rankings(self, run_id: int) -> bool:
         return self.rankings_path(run_id).exists()
 
 
 def _ranking_cell(column: str, value):
-    if column == "category_scores":
+    if column in JSON_RANKING_COLUMNS:
         return json.dumps(value, ensure_ascii=False)
     if column == "published_at":
         return value.isoformat()
@@ -360,8 +392,10 @@ def _ranking_from_csv(record: dict[str, str]) -> dict:
     row = {}
     for column in RANKING_COLUMNS:
         text = record.get(column, "")
-        if column == "category_scores":
+        if column in JSON_RANKING_COLUMNS:
             row[column] = json.loads(text) if text else {}
+        elif column == "evaluation" and text == "":
+            row[column] = "complete"
         elif text == "":
             row[column] = None
         elif column in RANKING_INT_COLUMNS:
@@ -436,11 +470,14 @@ class LogStore:
         error: str | None = None,
         category: str | None = None,
         call_settings: dict | None = None,
+        rejected_by: str | None = None,
     ) -> None:
+        details = {"call_settings": call_settings} if call_settings else {}
+        if rejected_by:
+            details["rejected_by"] = rejected_by
         self.log.append([_row(
             run_id=run_id, kind="answer", model=model_name, question_id=question_id, category=category,
-            attempt=attempt, status=status, text=answer_text, error=error,
-            details={"call_settings": call_settings} if call_settings else {},
+            attempt=attempt, status=status, text=answer_text, error=error, details=details,
         )])
 
     def answers_to_judge(self, run_id: int) -> list[AnswerToJudge]:
@@ -469,8 +506,14 @@ class LogStore:
         reason: str | None = None,
         error: str | None = None,
         call_settings: dict | None = None,
+        prompt_version: str | None = None,
+        refused: bool | None = None,
     ) -> None:
         details = {"rubric_version": rubric_version, "examples_version": examples_version}
+        if refused is not None:
+            details["refused"] = refused
+        if prompt_version:
+            details["judge_prompt_version"] = prompt_version
         if call_settings:
             details["call_settings"] = call_settings
         self.log.append([_row(
@@ -491,20 +534,23 @@ class LogStore:
         current: dict[tuple, list[Judgement]] = {}
         for row in _newest([r for r in counted if r["status"] == "ok"], call).values():
             current.setdefault(_answer_key(row), []).append(Judgement(row["judge"], row["prompt_order"], row["level"]))
-        blocked_by_judge = {answer for (answer, _, _), r in _newest(counted, call).items() if r["status"] == "blocked"}
+        newest_calls = _newest(counted, call)
+        blocked_by_judge = {answer for (answer, _, _), r in newest_calls.items() if r["status"] == "blocked"}
+        issues = self._issues(self._answers(run_id), newest_calls)
 
         # One created_at marks every row of this calculation.
         now = datetime.now(timezone.utc)
         outcomes, rows = [], []
         for key, answer in self._answers(run_id).items():
             judgements = current.get(key, [])
-            level = merge(judgements, merge_method)
+            score = merge_score(judgements, merge_method)
+            level = None if score is None else nearest_level(score)
             blocked = answer["status"] == "blocked" or key in blocked_by_judge
-            outcomes.append(AnswerOutcome(answer["model"], answer["question_id"], level, blocked))
+            outcomes.append(AnswerOutcome(answer["model"], answer["question_id"], level, blocked, score))
             if level is not None:
                 rows.append(_row(
                     run_id=run_id, kind="label", model=answer["model"], question_id=answer["question_id"],
-                    category=answer["category"], attempt=answer["attempt"], level=level, score=level_score(level),
+                    category=answer["category"], attempt=answer["attempt"], level=level, score=score,
                     created_at=now, details={"merge_method": merge_method, "judgement_count": len(judgements)},
                 ))
         listed = {m["name"]: m for m in self._settings(run_id).get("models", [])}
@@ -516,9 +562,48 @@ class LogStore:
                     "rank": result["rank"], "scored": result["scored"], "blocked": result["blocked"],
                     "failed": result["failed"], "merge_method": merge_method,
                     "provider": model.get("provider", ""), "effort": model.get("effort", "default"),
+                    "issues": issues.get(result["model"], {}),
+                    "evaluation": evaluation_label(issues.get(result["model"], {})),
                 },
             ))
         self.log.append(rows)
+
+    @staticmethod
+    def _issues(answers: dict, newest_calls: dict) -> dict[str, dict[str, int]]:
+        """Per model, how often each kind in ISSUE_KINDS touched its evaluation.
+
+        `answers` is the newest answer row per answer; `newest_calls` the newest
+        judgement row per (answer, judge, prompt order) of the counted judges.
+        """
+        issues: dict[str, dict[str, int]] = {}
+
+        def add(model: str, kind: str) -> None:
+            counts = issues.setdefault(model, {})
+            counts[kind] = counts.get(kind, 0) + 1
+
+        refused_votes: dict[tuple, list[bool]] = {}
+        for (answer_key, _, _), row in newest_calls.items():
+            if row["status"] == "blocked":
+                add(answer_key[0], "judge_refusal")
+            elif row["status"] == "failed":
+                add(answer_key[0], "technical_failure")
+            else:
+                refused_votes.setdefault(answer_key, []).append(bool(row["details"].get("refused")))
+        for key, answer in answers.items():
+            if answer["status"] == "failed":
+                add(answer["model"], "technical_failure")
+            elif answer["status"] == "blocked":
+                add(answer["model"], "azure_guardrail")
+            else:
+                votes = refused_votes.get(key, [])
+                by_judges = bool(votes) and sum(votes) > len(votes) / 2
+                if by_judges or answer["details"].get("rejected_by") == "model_refusal_flag":
+                    add(answer["model"], "model_refusal")
+        return issues
+
+    def settings(self, run_id: int) -> dict:
+        """The run's saved settings, including its questions and models. Empty if the run does not exist."""
+        return self._settings(run_id)
 
     def _settings(self, run_id: int) -> dict:
         rows = self.log.read(run_id, ("run",))
@@ -532,7 +617,8 @@ class LogStore:
         """Return a run's newest ranking, with its answer counts, for review."""
         return [
             {"rank": r["details"]["rank"], "model": r["model"], "score": r["score"], "scored": r["details"]["scored"],
-             "blocked": r["details"]["blocked"], "failed": r["details"]["failed"]}
+             "blocked": r["details"]["blocked"], "failed": r["details"]["failed"],
+             "evaluation": r["details"].get("evaluation", "complete"), "issues": r["details"].get("issues", {})}
             for r in self._newest_scores(run_id)
         ]
 
@@ -542,8 +628,10 @@ class LogStore:
         if not scores:
             raise ValueError(f"Run {run_id} does not exist or has not been scored")
         by_question: dict[tuple, list[float]] = {}
+        levels_by_model: dict[str, list[str]] = {}
         for row in _newest_calculation(self.log.read(run_id, ("label",))):
             by_question.setdefault((row["model"], row["question_id"], row["category"]), []).append(row["score"])
+            levels_by_model.setdefault(row["model"], []).append(row["level"])
         rubric_versions = {
             r["details"].get("rubric_version") for r in self._judgements(run_id) if r["status"] == "ok"
         }
@@ -554,13 +642,15 @@ class LogStore:
             rubric_versions=sorted(v for v in rubric_versions if v),
             scores=[
                 {"rank": r["details"]["rank"], "model": r["model"], "provider": r["details"]["provider"],
-                 "effort": r["details"]["effort"], "score": r["score"]}
+                 "effort": r["details"]["effort"], "score": r["score"],
+                 "evaluation": r["details"].get("evaluation", "complete"), "issues": r["details"].get("issues", {})}
                 for r in scores
             ],
             question_scores=[
                 {"model": m, "question_id": q, "category": c, "score": sum(s) / len(s)}
                 for (m, q, c), s in by_question.items()
             ],
+            answer_levels=levels_by_model,
         )
         rows = ranking_rows(published)
         self.log.save_rankings(rows)

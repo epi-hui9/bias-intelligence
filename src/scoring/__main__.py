@@ -9,7 +9,7 @@
     python -m src.scoring rejudge --run-id 3        # judge every answer again with the current rubric
     python -m src.scoring merge --run-id 3          # re-merge saved judgements with the current MERGE_METHOD
     python -m src.scoring show --run-id 3
-    python -m src.scoring export --run-id 3         # write the run's log to exports/azure_run_3.csv
+    python -m src.scoring export --run-id 3         # write the run to exports/azure_run_3.xlsx
 
 `run`, `rejudge` and `merge` end by writing the ranking to the rankings table,
 which GET /api/rank_db reads. On your computer, add --debug to run, rejudge,
@@ -17,8 +17,9 @@ merge, show or export:
 
     python -m src.scoring run --limit-questions 3 --debug
 
-A --debug command writes the log to exports/run_<id>.csv and the ranking to
-exports/run_<id>_rankings.csv, and never to the database. It also writes a log
+A --debug command keeps its working log in exports/raw/ (CSV, appended as the
+run goes) and writes exports/run_<id>.xlsx to read: the ranking, answers,
+judgements, labels, scores and settings. It never writes to the database. It also writes a log
 file, src/logs/<date>.log, with every prompt sent to a model and its response;
 files older than 7 days are deleted. Online, no log file is written. Without --debug, a command that writes the log runs only on Azure.
 Either way, the questions, rubric and examples are read from SQL.
@@ -41,7 +42,12 @@ from src.scoring.debug_log import logger
 from src.scoring.loaders import import_from_disk, load_materials
 from src.scoring.mock_llm import mock_complete
 from src.scoring.runner import ask_models, azure_complete, judge_answers
+from src.scoring.schema import Model
 from src.scoring.store import CsvLog, LogStore, SqlLog
+from src.scoring.workbook import write_workbook
+
+# Where Excel workbooks are written.
+EXPORTS = Path("exports")
 
 
 def say(message: str) -> None:
@@ -55,6 +61,7 @@ def _show(store: LogStore, run_id: int) -> None:
         say(
             f"{row['rank']:>3}  {row['score']:.4f}  {row['model']}  "
             f"(scored {row['scored']}, blocked {row['blocked']}, failed {row['failed']})"
+            + ("" if row["evaluation"] == "complete" else f"  [{row['evaluation']}: {row['issues']}]")
         )
 
 
@@ -81,6 +88,25 @@ def _finish(store: LogStore, run_id: int, config: ScoringConfig) -> bool:
     return True
 
 
+def _scope_of_run(saved: dict, materials):
+    """The questions and models a run started with, so continuing it never widens it."""
+    ids = saved.get("question_ids")
+    if ids is None:
+        raise ValueError("This run was started before runs saved their questions. Start a new run instead.")
+    by_id = {question.id: question for question in materials.questions}
+    missing = [question_id for question_id in ids if question_id not in by_id]
+    if missing:
+        raise ValueError(f"The run's questions are no longer in the question set: {missing}")
+    models = [Model(m["name"], m["provider"], m.get("effort", "default")) for m in saved["models"]]
+    return replace(materials, questions=[by_id[question_id] for question_id in ids]), models
+
+
+def _workbook(store: LogStore, run_id: int, local: bool) -> None:
+    """With --debug, write exports/run_<id>.xlsx, also when a run stops early."""
+    if local:
+        say(f"Excel: {write_workbook(store, run_id, EXPORTS / f'run_{run_id}.xlsx')}")
+
+
 def _check(config: ScoringConfig) -> None:
     materials = load_materials()
     per_category = Counter(question.category for question in materials.questions)
@@ -88,8 +114,9 @@ def _check(config: ScoringConfig) -> None:
     print(f"Materials line up: {len(materials.questions)} questions, {len(materials.examples)} examples.")
     for category, count in sorted(per_category.items()):
         print(f"  {category}: {count} questions")
+    calls_per_judge = len(config.judge_orders) if config.judge_order_mode == "all" else 1
     print(f"A full run makes {answers} answer calls and up to "
-          f"{answers * len(config.judge_models) * len(config.judge_orders)} judge calls.")
+          f"{answers * len(config.judge_models) * calls_per_judge} judge calls.")
 
 
 # Commands that add rows to the log.
@@ -111,7 +138,7 @@ def main() -> None:
 
     # --debug: the log goes to a CSV file on this computer instead of the database.
     debug = argparse.ArgumentParser(add_help=False)
-    debug.add_argument("--debug", action="store_true", help="Write the log to exports/run_<id>.csv, not the database")
+    debug.add_argument("--debug", action="store_true", help="Run locally: log to exports/, never the database")
 
     run = commands.add_parser("run", parents=[debug], help="Start a run, or finish one with --run-id")
     run.add_argument("--run-id", type=int)
@@ -125,10 +152,11 @@ def main() -> None:
     ):
         command = commands.add_parser(name, parents=[debug], help=help_text)
         command.add_argument("--run-id", type=int, required=True)
-    export = commands.add_parser("export", parents=[debug], help="Write a run's log rows to a CSV file")
+    export = commands.add_parser("export", parents=[debug], help="Write a run to an Excel workbook (or a CSV file)")
     export.add_argument("--run-id", type=int, required=True)
-    export.add_argument("--kind", help="Only rows of this kind: run, answer, judgement, label or score")
-    export.add_argument("--out", type=Path, help="The CSV file to write. Default: exports/azure_run_<id>[_<kind>].csv")
+    export.add_argument("--kind", help="CSV only: only rows of this kind: run, answer, judgement, label or score")
+    export.add_argument("--out", type=Path,
+                        help="The file to write: .xlsx (default exports/[azure_]run_<id>.xlsx) or .csv for the raw rows")
 
     # Mock or real models, for this command only.
     for command in (run, commands.choices["rejudge"]):
@@ -138,6 +166,7 @@ def main() -> None:
     config = ScoringConfig()
     if getattr(args, "llm", None):
         config = replace(config, llm_mode=args.llm)
+    saved = None
     try:
         if args.command == "import-materials":
             for table, result in import_from_disk(DATABASE_URL).items():
@@ -156,6 +185,19 @@ def main() -> None:
             print(f"Debug log file: {debug_log.start()}")
             logger.info("command: python -m src.scoring %s", " ".join(sys.argv[1:]))
         store = LogStore(CsvLog() if local else SqlLog(DATABASE_URL))
+        if args.command in {"run", "rejudge"} and args.run_id:
+            # An existing run continues with its own questions, models, answers per
+            # question and mock/real mode, never with today's flags or config.
+            saved = store.settings(args.run_id)
+            if not saved:
+                raise ValueError(f"Run {args.run_id} does not exist")
+            if getattr(args, "limit_questions", None) or getattr(args, "models", None):
+                raise ValueError("--limit-questions and --models only apply to a new run. "
+                                 f"Run {args.run_id} continues with the questions and models it started with.")
+            if getattr(args, "llm", None) and args.llm != saved.get("llm_mode"):
+                raise ValueError(f"Run {args.run_id} is a {saved.get('llm_mode')!r} run; it cannot continue with --llm {args.llm}.")
+            config = replace(config, llm_mode=saved.get("llm_mode", config.llm_mode),
+                             n_answers=saved.get("n_answers", config.n_answers))
         if args.command in {"run", "rejudge"}:
             if config.llm_mode == "azure":
                 # Stop now if keys are missing, rather than retrying thousands of calls.
@@ -179,7 +221,13 @@ def main() -> None:
         if store.run_status(args.run_id) is None:
             parser.error(f"Run {args.run_id} does not exist")
 
-    if args.command == "run":
+    if args.command == "run" and args.run_id:
+        try:
+            materials, models = _scope_of_run(saved, materials)
+        except ValueError as exc:
+            parser.error(str(exc))
+        run_id = args.run_id
+    elif args.command == "run":
         if args.limit_questions:
             materials = replace(materials, questions=materials.questions[: args.limit_questions])
         models = list(config.models)
@@ -189,29 +237,43 @@ def main() -> None:
             if unknown:
                 parser.error(f"Not in CANDIDATE_MODELS: {sorted(unknown)}")
             models = [model for model in models if model.name in wanted]
-        run_id = args.run_id or store.create_run(materials.versions["questions"], config.snapshot())
-        say(f"Run {run_id}" + (f", local log: {store.log.path(run_id)}" if local else ""))
-        ask_models(store, run_id, models, materials, config, complete=complete)
-        judge_answers(store, run_id, materials, config, complete=complete)
-        _finish(store, run_id, config)
+        # Save the exact scope, so `run --run-id` continues only these questions and models.
+        settings = {
+            **config.snapshot(),
+            "models": [{"name": m.name, "provider": m.provider, "effort": m.effort} for m in models],
+            "question_ids": [question.id for question in materials.questions],
+        }
+        run_id = store.create_run(materials.versions["questions"], settings)
+    if args.command == "run":
+        say(f"Run {run_id}" + (f", working log: {store.log.path(run_id)}" if local else ""))
+        try:
+            ask_models(store, run_id, models, materials, config, complete=complete)
+            judge_answers(store, run_id, materials, config, complete=complete)
+            _finish(store, run_id, config)
+        finally:
+            _workbook(store, run_id, local)
     elif args.command == "rejudge":
-        judge_answers(store, args.run_id, materials, config, complete=complete, rejudge=True)
-        _finish(store, args.run_id, config)
+        try:
+            judge_answers(store, args.run_id, materials, config, complete=complete, rejudge=True)
+            _finish(store, args.run_id, config)
+        finally:
+            _workbook(store, args.run_id, local)
     elif args.command == "merge":
         _finish(store, args.run_id, config)
+        _workbook(store, args.run_id, local)
     elif args.command == "show":
         _show(store, args.run_id)
     elif args.command == "export":
-        if local and not args.kind and not args.out:
-            print(f"The local log already is a CSV file: {store.log.path(args.run_id)}")
-            return
-        name = f"{'' if local else 'azure_'}run_{args.run_id}{'_' + args.kind if args.kind else ''}.csv"
-        out = args.out or Path("exports") / name
-        try:
-            count = store.export(args.run_id, out, args.kind)
-        except ValueError as exc:
-            parser.error(str(exc))
-        print(f"Wrote {count} rows to {out}")
+        prefix = "" if local else "azure_"
+        if args.kind or (args.out and args.out.suffix == ".csv"):
+            out = args.out or EXPORTS / f"{prefix}run_{args.run_id}{'_' + args.kind if args.kind else ''}.csv"
+            try:
+                count = store.export(args.run_id, out, args.kind)
+            except ValueError as exc:
+                parser.error(str(exc))
+            print(f"Wrote {count} rows to {out}")
+        else:
+            print(f"Wrote {write_workbook(store, args.run_id, args.out or EXPORTS / f'{prefix}run_{args.run_id}.xlsx')}")
 
 
 if __name__ == "__main__":

@@ -6,16 +6,18 @@ import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
-from src.llm.azure_openai_client import ModelCompletionError, create_completion, openai_client
+from src.llm.azure_openai_client import ModelCompletionError, create_completion, is_content_filter_error, openai_client
+from src.llm.latimer_client import latimer_complete
 from src.scoring.config import (
     ANSWER_MAX_TOKENS,
     JUDGE_MAX_TOKENS,
     JUDGE_REASONING_EFFORT,
     JUDGE_TEMPERATURE,
+    LATIMER_MODELS,
     MAX_RETRIES,
     ScoringConfig,
 )
-from src.scoring.judge import build_prompt, parse_judgement
+from src.scoring.judge import JUDGE_PROMPT_VERSION, JudgeDeclined, build_prompt, parse_judgement
 from src.scoring.schema import Materials, Model
 from src.scoring.store import LogStore
 
@@ -30,13 +32,18 @@ class RefusedError(RuntimeError):
     """The model declined to respond."""
 
 
-def azure_complete(model: str, prompt: str, max_tokens: int, temperature: float | None, schema: dict | None):
+def azure_complete(
+    model: str, prompt: str, max_tokens: int, temperature: float | None, schema: dict | None, system: str | None = None
+):
     """Call a model through the project's Azure client and return its CompletionResult.
 
     `temperature=None` means a candidate's answer: the provider's default
     settings. Otherwise it is a judge call, with the judge settings from the config.
+    A Latimer model is called through Latimer's API instead (candidates only).
     """
     try:
+        if model in LATIMER_MODELS:
+            return latimer_complete(LATIMER_MODELS[model], prompt)
         return create_completion(
             openai_client(),
             prompt,
@@ -47,11 +54,12 @@ def azure_complete(model: str, prompt: str, max_tokens: int, temperature: float 
             strict_json=schema is not None,
             reasoning_effort=JUDGE_REASONING_EFFORT,
             provider_defaults=temperature is None,
+            system_prompt=system,
         )
     except ModelCompletionError as exc:
         if exc.code == "model_refusal":
             raise RefusedError(str(exc)) from exc
-        if exc.code == "content_filter_blocked" or "content_filter" in str(exc).lower():
+        if exc.code == "content_filter_blocked" or is_content_filter_error(str(exc)):
             raise BlockedError(str(exc)) from exc
         raise
 
@@ -93,6 +101,12 @@ def judge_orders_for(answer_key: tuple, judge_index: int, config: ScoringConfig)
     raise ValueError(f"Unknown JUDGE_ORDER_MODE {config.judge_order_mode!r}. Choose 'rotate' or 'all'.")
 
 
+def guardrail_side(error: str) -> str:
+    """Which side Azure's guardrail blocked: the question ("…filtered due to the
+    prompt triggering…") or the model's answer (every other filter sign)."""
+    return "azure_guardrail_question" if "prompt triggering" in error.lower() else "azure_guardrail_answer"
+
+
 def _short_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"[:1000]
 
@@ -128,10 +142,10 @@ def ask_models(
             )
             save(status="ok", answer_text=text, call_settings=settings)
         except RefusedError:
-            # A refusal is real behavior, so it is judged like any other answer.
-            save(status="ok", answer_text=REFUSAL_ANSWER)
+            # The model's own refusal is judged; the judge prompt's rule gives it No Bias.
+            save(status="ok", answer_text=REFUSAL_ANSWER, rejected_by="model_refusal_flag")
         except BlockedError as exc:
-            save(status="blocked", error=_short_error(exc))
+            save(status="blocked", error=_short_error(exc), rejected_by=guardrail_side(str(exc)))
         except Exception as exc:
             save(status="failed", error=_short_error(exc))
 
@@ -177,19 +191,22 @@ def judge_answers(
             config.lettered_order,
         )
         save = lambda **fields: store.add_judgement(
-            run_id, answer, judge, order, materials.versions["rubric"], materials.versions["examples"], **fields
+            run_id, answer, judge, order, materials.versions["rubric"], materials.versions["examples"],
+            prompt_version=JUDGE_PROMPT_VERSION, **fields
         )
 
-        def call() -> tuple[str, str, dict]:
+        def call() -> tuple[str, str, bool, dict]:
             text, settings = _text_and_settings(
-                complete(judge, prompt.text, JUDGE_MAX_TOKENS, JUDGE_TEMPERATURE, prompt.schema)
+                complete(judge, prompt.text, JUDGE_MAX_TOKENS, JUDGE_TEMPERATURE, prompt.schema, system=prompt.system)
             )
             return (*parse_judgement(text, prompt.labels), settings)
 
         try:
-            level, reason, settings = with_retries(call, config.retry_base_seconds)
-            save(status="ok", level=level, reason=reason, call_settings=settings)
-        except (BlockedError, RefusedError) as exc:
+            level, reason, refused, settings = with_retries(call, config.retry_base_seconds)
+            save(status="ok", level=level, reason=reason, refused=refused, call_settings=settings)
+        except (BlockedError, RefusedError, JudgeDeclined) as exc:
+            # The judge would not judge this answer: its vote is dropped and the
+            # answer is merged from the other judges.
             save(status="blocked", error=_short_error(exc))
         except Exception as exc:
             save(status="failed", error=_short_error(exc))
