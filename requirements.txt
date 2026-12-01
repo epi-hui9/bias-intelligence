@@ -5,6 +5,7 @@ pydantic
 python-dotenv
 openai
 anthropic
+httpx
 azure-search-documents
 azure-identity
 azure-storage-blob
