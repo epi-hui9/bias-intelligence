@@ -12,6 +12,7 @@ import { selectBalancedEvidence } from "./lib/evidence";
 import type { ApiStatus, ModelAnalysis } from "./lib/types";
 import { go, useRoute } from "./lib/router";
 import { readDataMode, saveDataMode, type DataMode } from "./lib/dataMode";
+import { readSortOrder, saveSortOrder, type SortOrder } from "./lib/sortOrder";
 import type { MergeKind } from "./data/leaderboard";
 import { RankingPage } from "./pages/RankingPage";
 import { RealRankingPage } from "./pages/RealRankingPage";
@@ -36,6 +37,7 @@ export default function App() {
   const route = useRoute();
   const [merge, setMerge] = useState<MergeKind>("vote");
   const [dataMode, setDataMode] = useState<DataMode>(readDataMode);
+  const [sortOrder, setSortOrder] = useState<SortOrder>(readSortOrder);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState(0);
   const [analysisState, setAnalysisState] = useState<
@@ -267,6 +269,11 @@ export default function App() {
     });
   }
 
+  function changeSortOrder(next: SortOrder) {
+    setSortOrder(next);
+    saveSortOrder(next);
+  }
+
   function changeDataMode(next: DataMode) {
     setDataMode(next);
     saveDataMode(next);
@@ -289,9 +296,9 @@ export default function App() {
           <About onStart={() => openHome("workspace")} />
         </main>
       ) : route.name === "ranking" ? (
-        <main>{dataMode === "real" ? <RealRankingPage /> : <RankingPage merge={merge} setMerge={setMerge} />}</main>
+        <main>{dataMode === "real" ? <RealRankingPage order={sortOrder} setOrder={changeSortOrder} /> : <RankingPage merge={merge} setMerge={setMerge} />}</main>
       ) : route.name === "model" ? (
-        <main>{dataMode === "real" ? <RealModelPage id={route.id} /> : <ModelPage id={route.id} merge={merge} setMerge={setMerge} />}</main>
+        <main>{dataMode === "real" ? <RealModelPage id={route.id} order={sortOrder} /> : <ModelPage id={route.id} merge={merge} setMerge={setMerge} />}</main>
       ) : route.name === "questions" ? (
         <main>{dataMode === "real" && <SampleBanner />}<QuestionsPage /></main>
       ) : route.name === "question" ? (

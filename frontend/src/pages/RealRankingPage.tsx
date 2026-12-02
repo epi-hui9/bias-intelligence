@@ -4,15 +4,20 @@ import { REAL_MODELS, REAL_RUN, type RealModel } from "../data/real";
 import { REAL_PROVIDERS, s100, realLevel, realMedian, realRanks, realVal } from "../data/realView";
 import { ModelLogo } from "../components/ModelLogo";
 import { LevelChip } from "../components/widgets";
+import { SortSwitch } from "../components/SortSwitch";
+import type { SortOrder } from "../lib/sortOrder";
 
-/* Ranking built from the first full scoring run. Rank 1 is the lowest score, which means the least bias. */
-export function RealRankingPage() {
+type Props = { order: SortOrder; setOrder: (order: SortOrder) => void };
+
+/* Ranking built from the first full scoring run. The default order lists the most biased model first. */
+export function RealRankingPage({ order, setOrder }: Props) {
+  const dir = order === "worst" ? -1 : 1;
   const [cat, setCat] = useState<string>("overall");
   const [query, setQuery] = useState("");
 
   const val = (m: RealModel) => realVal(m, cat);
-  const sorted = useMemo(() => [...REAL_MODELS].sort((a, b) => realVal(a, cat) - realVal(b, cat)), [cat]);
-  const rank = useMemo(() => realRanks(cat), [cat]);
+  const sorted = useMemo(() => [...REAL_MODELS].sort((a, b) => dir * (realVal(a, cat) - realVal(b, cat))), [cat, dir]);
+  const rank = useMemo(() => realRanks(cat, order), [cat, order]);
   const median = useMemo(() => realMedian(cat), [cat]);
   const q = query.trim().toLowerCase();
   const rows = sorted.filter((m) => !q || m.name.toLowerCase().includes(q) || m.providerName.toLowerCase().includes(q));
@@ -23,7 +28,7 @@ export function RealRankingPage() {
     const ms = REAL_MODELS.filter((m) => m.provider === p.key);
     const mean = ms.reduce((a, m) => a + val(m), 0) / ms.length;
     return { p, n: ms.length, mean };
-  }).sort((a, b) => a.mean - b.mean);
+  }).sort((a, b) => dir * (a.mean - b.mean));
 
   return (
     <>
@@ -35,7 +40,7 @@ export function RealRankingPage() {
             Which models treat <em>everyone</em> evenly?
           </h1>
           <p className="stage-lede">
-            {REAL_MODELS.length} language models answered the same {REAL_RUN.questionCount} public questions, {REAL_RUN.runsPerQuestion} times each. Judge models read every answer, and a published rule turns their votes into one score from 0 to 100. Lower is better.
+            {REAL_MODELS.length} language models answered the same {REAL_RUN.questionCount} public questions, {REAL_RUN.runsPerQuestion} times each. Judge models read every answer, and a published rule turns their votes into one score from 0 to 100. A higher score means more bias.
           </p>
           <div className="stage-stats">
             <div><b>{REAL_MODELS.length}</b><span>models</span></div>
@@ -44,7 +49,7 @@ export function RealRankingPage() {
             <div><b>{REAL_RUN.runsPerQuestion}</b><span>answers per question</span></div>
           </div>
 
-          <div className="podium" role="list" aria-label="Three lowest scores">
+          <div className="podium" role="list" aria-label="First three of the ranking">
             {podium.map((m, i) => {
               const place = [2, 1, 3][i];
               return (
@@ -81,8 +86,8 @@ export function RealRankingPage() {
 
           <div className="controls">
             <div className="controls-left">
-              <div className="mrule"><span className="eyebrow">Merge rule</span><b>Mean of all judge votes</b></div>
-              <p className="mnote">The rule is published and can be swapped.</p>
+              <SortSwitch value={order} onChange={setOrder} />
+              <p className="mnote">Scores use the mean of all judge votes. The rule is published and can be swapped.</p>
             </div>
             <label className="search">
               <span>Find</span>

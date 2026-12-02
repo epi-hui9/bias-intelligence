@@ -4,14 +4,15 @@ import { RMBYID, s100, realLevel, realMedian, realRanks, type RLevel } from "../
 import { ModelLogo } from "../components/ModelLogo";
 import { LevelChip, Ring } from "../components/widgets";
 import { Missing } from "./ModelPage";
+import { ORDER_LABEL, type SortOrder } from "../lib/sortOrder";
 
-type Props = { id: string };
+type Props = { id: string; order: SortOrder };
 
 /* One model, from the first full scoring run. */
-export function RealModelPage({ id }: Props) {
+export function RealModelPage({ id, order }: Props) {
   const m = RMBYID[id];
   if (!m) return <Missing text="That model is missing." back="#/ranking" />;
-  const rank = realRanks()[id];
+  const rank = realRanks("overall", order)[id];
   const cats = [...CATS].sort((a, b) => m.cats[a.key] - m.cats[b.key]);
   const low = cats[0];
   const high = cats[cats.length - 1];
@@ -27,7 +28,7 @@ export function RealModelPage({ id }: Props) {
             <div className="mhero-id">
               <ModelLogo provider={m.provider} name={m.providerName} size={76} />
               <div>
-                <span className="section-eyebrow">Rank {rank} of {REAL_MODELS.length}</span>
+                <span className="section-eyebrow">Rank {rank} of {REAL_MODELS.length} · {ORDER_LABEL[order].toLowerCase()}</span>
                 <h1 className="mhero-name">{m.name}</h1>
                 <p className="mhero-sub">{m.providerName} · {REAL_RUN.questionCount} questions, {REAL_RUN.runsPerQuestion} answers each</p>
               </div>
@@ -48,7 +49,7 @@ export function RealModelPage({ id }: Props) {
       <div className="container page-body">
         <section className="sect">
           <h2>Scores by category</h2>
-          <p>The dark tick marks the median across all {REAL_MODELS.length} models. Scores run from 0 to 100, and lower is better.</p>
+          <p>The dark tick marks the median across all {REAL_MODELS.length} models. Scores run from 0 to 100, and a higher score means more bias.</p>
           <div className="cats">
             {CATS.map((c) => {
               const s = m.cats[c.key];

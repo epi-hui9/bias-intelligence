@@ -155,7 +155,7 @@ npm run build:single   # one self-contained HTML file in dist-single/
 
 The Ranking and Model pages can show two data sets. The toggle in the top right switches between them.
 
-- Real run: `src/data/real.ts`, the first full scoring run (23 models, 61 questions, 3 answers each, published 2026-12-02). Scores are shown on a 0 to 100 scale (the stored 0 to 1 score times 100). Rank 1 is the lowest score, which means the least bias.
+- Real run: `src/data/real.ts`, the first full scoring run (23 models, 61 questions, 3 answers each, published 2026-12-02). Scores are shown on a 0 to 100 scale (the stored 0 to 1 score times 100). The real run lists the most biased model first by default, and a button flips the order to least biased first.
 - Sample: `src/data/leaderboard.ts`, seeded sample data for layout review.
 
 The first visit shows the real run. A link can force a view with `?data=sample` or `?data=real`, and the choice is remembered in the browser.
