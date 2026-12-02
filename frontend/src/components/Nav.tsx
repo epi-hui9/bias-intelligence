@@ -1,11 +1,15 @@
 import { LogoMark } from "./Logo";
 import type { Route } from "../lib/router";
+import type { DataMode } from "../lib/dataMode";
+import { DataToggle } from "./DataToggle";
 
 type Props = {
   route: Route["name"];
   hasEvidence: boolean;
   onOpenAbout: () => void;
   onOpenHome: (target?: string) => void;
+  dataMode: DataMode;
+  onDataMode: (mode: DataMode) => void;
 };
 
 const LINKS: { name: Route["name"][]; href: string; label: string }[] = [
@@ -14,7 +18,7 @@ const LINKS: { name: Route["name"][]; href: string; label: string }[] = [
   { name: ["method"], href: "#/method", label: "Method" },
 ];
 
-export function Nav({ route, hasEvidence, onOpenAbout, onOpenHome }: Props) {
+export function Nav({ route, hasEvidence, onOpenAbout, onOpenHome, dataMode, onDataMode }: Props) {
   return (
     <header className="nav">
       <div className="container nav-row">
@@ -23,6 +27,7 @@ export function Nav({ route, hasEvidence, onOpenAbout, onOpenHome }: Props) {
           <span>Bias Intelligence</span>
         </a>
 
+        <div className="nav-right">
         <nav className="nav-links" aria-label="Primary">
           {LINKS.map((l) => (
             <a key={l.href} href={l.href} aria-current={l.name.includes(route) ? "page" : undefined}>
@@ -37,6 +42,8 @@ export function Nav({ route, hasEvidence, onOpenAbout, onOpenHome }: Props) {
             About
           </a>
         </nav>
+        <DataToggle value={dataMode} onChange={onDataMode} />
+        </div>
       </div>
     </header>
   );

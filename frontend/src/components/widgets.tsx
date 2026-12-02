@@ -38,11 +38,11 @@ export function Stack({ votes }: { votes: number[] }) {
 }
 
 /* Gauge ring for a 0..1 score. */
-export function Ring({ value, size = 150, level }: { value: number; size?: number; level: number }) {
+export function Ring({ value, size = 150, level, digits = 2 }: { value: number; size?: number; level: number; digits?: number }) {
   const r = (size - 14) / 2;
   const c = 2 * Math.PI * r;
   return (
-    <svg className={`ring l${level}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Score ${f2(value)}`}>
+    <svg className={`ring l${level}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Score ${value.toFixed(digits)}`}>
       <circle cx={size / 2} cy={size / 2} r={r} className="ring-track" />
       <circle
         cx={size / 2}
@@ -53,7 +53,7 @@ export function Ring({ value, size = 150, level }: { value: number; size?: numbe
         transform={`rotate(-90 ${size / 2} ${size / 2})`}
       />
       <text x="50%" y="50%" textAnchor="middle" dominantBaseline="central" className="ring-num">
-        {f2(value)}
+        {value.toFixed(digits)}
       </text>
     </svg>
   );

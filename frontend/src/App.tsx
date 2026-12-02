@@ -10,9 +10,13 @@ import { mockAnalyzeModels, SAMPLE_TEXT } from "./data/mockAnalysis";
 import { analyzeText, extractPageText, fetchModelCatalog, pingApi } from "./lib/api";
 import { selectBalancedEvidence } from "./lib/evidence";
 import type { ApiStatus, ModelAnalysis } from "./lib/types";
-import { useRoute } from "./lib/router";
+import { go, useRoute } from "./lib/router";
+import { readDataMode, saveDataMode, type DataMode } from "./lib/dataMode";
 import type { MergeKind } from "./data/leaderboard";
 import { RankingPage } from "./pages/RankingPage";
+import { RealRankingPage } from "./pages/RealRankingPage";
+import { RealModelPage } from "./pages/RealModelPage";
+import { SampleBanner } from "./components/SampleBanner";
 import { ModelPage } from "./pages/ModelPage";
 import { QuestionPage, QuestionsPage } from "./pages/QuestionsPage";
 import { MethodPage } from "./pages/MethodPage";
@@ -31,6 +35,7 @@ export default function App() {
   const [apiStatus, setApiStatus] = useState<ApiStatus>("unknown");
   const route = useRoute();
   const [merge, setMerge] = useState<MergeKind>("vote");
+  const [dataMode, setDataMode] = useState<DataMode>(readDataMode);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState(0);
   const [analysisState, setAnalysisState] = useState<
@@ -262,9 +267,17 @@ export default function App() {
     });
   }
 
+  function changeDataMode(next: DataMode) {
+    setDataMode(next);
+    saveDataMode(next);
+    if (route.name === "model") go("#/ranking");
+  }
+
   return (
     <>
       <Nav
+        dataMode={dataMode}
+        onDataMode={changeDataMode}
         route={route.name}
         hasEvidence={activeEvidence.length > 0}
         onOpenAbout={openAbout}
@@ -276,15 +289,15 @@ export default function App() {
           <About onStart={() => openHome("workspace")} />
         </main>
       ) : route.name === "ranking" ? (
-        <main><RankingPage merge={merge} setMerge={setMerge} /></main>
+        <main>{dataMode === "real" ? <RealRankingPage /> : <RankingPage merge={merge} setMerge={setMerge} />}</main>
       ) : route.name === "model" ? (
-        <main><ModelPage id={route.id} merge={merge} setMerge={setMerge} /></main>
+        <main>{dataMode === "real" ? <RealModelPage id={route.id} /> : <ModelPage id={route.id} merge={merge} setMerge={setMerge} />}</main>
       ) : route.name === "questions" ? (
-        <main><QuestionsPage /></main>
+        <main>{dataMode === "real" && <SampleBanner />}<QuestionsPage /></main>
       ) : route.name === "question" ? (
-        <main><QuestionPage id={route.id} merge={merge} setMerge={setMerge} /></main>
+        <main>{dataMode === "real" && <SampleBanner />}<QuestionPage id={route.id} merge={merge} setMerge={setMerge} /></main>
       ) : route.name === "method" ? (
-        <main><MethodPage /></main>
+        <main>{dataMode === "real" && <SampleBanner />}<MethodPage /></main>
       ) : (
       <main>
         <Hero onAnalyze={scrollToWorkspace} />

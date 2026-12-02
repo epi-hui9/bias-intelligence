@@ -369,3 +369,22 @@ em { font-style: normal; }
 .brand-logo { display: block; flex: none; }
 .brand { gap: 10px; }
 @media (max-width: 720px) { .brand-logo { width: 32px; height: 32px; } }
+
+/* ----- data source toggle and real-run notices ----- */
+.nav-right { display: flex; align-items: center; gap: 18px; }
+.seg-data { flex: none; padding: 3px; }
+.seg-data button { padding: 6px 14px; font-size: 12.5px; }
+.rnotice { margin-bottom: 26px; padding: 14px 18px; border-radius: 14px; background: rgba(212, 163, 115, 0.16); border: 1px solid rgba(181, 106, 66, 0.28); color: var(--ink-2); font-size: 14px; line-height: 1.5; }
+.rnotice b { color: var(--ink); }
+.mrule { display: flex; flex-direction: column; gap: 2px; }
+.mrule b { font-size: 15px; color: var(--ink); }
+.shift.tie { color: var(--ink-4); background: rgba(16, 32, 51, 0.06); }
+.sbanner { background: rgba(212, 163, 115, 0.16); border-bottom: 1px solid rgba(181, 106, 66, 0.24); padding: 11px 0; font-size: 14px; color: var(--ink-2); }
+.sbanner b { color: var(--ink); }
+.sbanner a { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 700px) {
+  .nav-right { display: contents; }
+  .nav-row .brand { order: 1; }
+  .seg-data { order: 2; }
+  .nav-links { order: 3; }
+}

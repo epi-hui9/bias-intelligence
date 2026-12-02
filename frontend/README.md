@@ -150,3 +150,13 @@ npm run build:single   # one self-contained HTML file in dist-single/
 ## Preview without installing
 
 `preview/index.html` is a self-contained build of the current frontend (sample data). Open it through the link in the pull request or branch description.
+
+## Data source toggle
+
+The Ranking and Model pages can show two data sets. The toggle in the top right switches between them.
+
+- Real run: `src/data/real.ts`, the first full scoring run (23 models, 61 questions, 3 answers each, published 2026-12-02). Rank 1 is the lowest score, which means the least bias.
+- Sample: `src/data/leaderboard.ts`, seeded sample data for layout review.
+
+The first visit shows the real run. A link can force a view with `?data=sample` or `?data=real`, and the choice is remembered in the browser.
+The Questions and Method pages still use sample content, and a banner says so while the real run is selected.

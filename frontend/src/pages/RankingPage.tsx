@@ -81,6 +81,10 @@ export function RankingPage({ merge, setMerge }: Props) {
 
       <section className="section tight">
         <div className="container">
+          <div className="rnotice">
+            <b>Sample data.</b> This view is for layout review. Switch to Real run in the top right for the first full run.
+          </div>
+
           <div className="controls">
             <div className="controls-left">
               <MergeSwitch value={merge} onChange={setMerge} />
