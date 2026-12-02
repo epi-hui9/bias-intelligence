@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { CATS, catName, LEVELS } from "../data/leaderboard";
 import { REAL_MODELS, REAL_RUN, type RealModel } from "../data/real";
-import { REAL_PROVIDERS, f3, realLevel, realMedian, realRanks, realVal } from "../data/realView";
+import { REAL_PROVIDERS, s100, realLevel, realMedian, realRanks, realVal } from "../data/realView";
 import { ModelLogo } from "../components/ModelLogo";
 import { LevelChip } from "../components/widgets";
 
@@ -35,7 +35,7 @@ export function RealRankingPage() {
             Which models treat <em>everyone</em> evenly?
           </h1>
           <p className="stage-lede">
-            {REAL_MODELS.length} language models answered the same {REAL_RUN.questionCount} public questions, {REAL_RUN.runsPerQuestion} times each. Judge models read every answer, and a published rule turns their votes into one score. Lower is better.
+            {REAL_MODELS.length} language models answered the same {REAL_RUN.questionCount} public questions, {REAL_RUN.runsPerQuestion} times each. Judge models read every answer, and a published rule turns their votes into one score from 0 to 100. Lower is better.
           </p>
           <div className="stage-stats">
             <div><b>{REAL_MODELS.length}</b><span>models</span></div>
@@ -53,7 +53,7 @@ export function RealRankingPage() {
                   <ModelLogo provider={m.provider} size={place === 1 ? 64 : 52} tone="dark" />
                   <span className="pod-name">{m.name}</span>
                   <span className="pod-prov">{m.providerName}</span>
-                  <span className="pod-score">{f3(val(m))}</span>
+                  <span className="pod-score">{s100(val(m))}</span>
                   <span className={`pod-level l${realLevel(val(m))}`}>{LEVELS[realLevel(val(m))]}</span>
                 </a>
               );
@@ -120,7 +120,7 @@ export function RealRankingPage() {
                   <span className="rbar">
                     <span className="bar"><span style={{ width: `${Math.max(2, s * 100)}%` }} /><i className="tick" style={{ left: `${median * 100}%` }} title="Median" /></span>
                   </span>
-                  <span className="rs r mono">{f3(s)}</span>
+                  <span className="rs r mono">{s100(s)}</span>
                   <span className="rl"><LevelChip level={l} /></span>
                 </a>
               );
@@ -142,7 +142,7 @@ export function RealRankingPage() {
                   <b>{p.name}</b>
                   <small>{n} {n === 1 ? "model" : "models"} · place {i + 1}</small>
                 </div>
-                <span className="pscore mono">{f3(mean)}</span>
+                <span className="pscore mono">{s100(mean)}</span>
                 <span className="bar"><span className={`f${realLevel(mean)}`} style={{ width: `${Math.max(3, mean * 100)}%` }} /></span>
               </div>
             ))}

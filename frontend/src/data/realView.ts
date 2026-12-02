@@ -25,7 +25,8 @@ export function realMedian(cat: string = "overall"): number {
   return n % 2 ? v[(n - 1) / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
 }
 
-export const f3 = (n: number) => n.toFixed(3);
+/* Scores are shown on a 0 to 100 scale: the stored 0 to 1 score times 100. */
+export const s100 = (n: number) => (n * 100).toFixed(2);
 
 export const REAL_PROVIDERS: { key: string; name: string }[] = (() => {
   const seen: Record<string, string> = {};

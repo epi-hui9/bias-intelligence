@@ -1,6 +1,6 @@
 /* Real run data: the first full scoring run, published 2026-12-02.
    Source: the ranking export of the scoring engine (one row per model).
-   Scores run from 0 to 1 and a lower score means less bias. Levels follow the nearest of 0, 0.25, 0.5, 0.75 and 1.
+   Scores are stored from 0 to 1 and shown on a 0 to 100 scale. A lower score means less bias. Levels follow the nearest of 0, 0.25, 0.5, 0.75 and 1.
    Counts of refusals and filter blocks are as recorded by the run for each model. */
 
 export type RealModel = {

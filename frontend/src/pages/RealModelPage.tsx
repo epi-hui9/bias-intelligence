@@ -1,6 +1,6 @@
 import { CATS, LEVELS } from "../data/leaderboard";
 import { REAL_MODELS, REAL_RUN } from "../data/real";
-import { RMBYID, f3, realLevel, realMedian, realRanks, type RLevel } from "../data/realView";
+import { RMBYID, s100, realLevel, realMedian, realRanks, type RLevel } from "../data/realView";
 import { ModelLogo } from "../components/ModelLogo";
 import { LevelChip, Ring } from "../components/widgets";
 import { Missing } from "./ModelPage";
@@ -33,13 +33,13 @@ export function RealModelPage({ id }: Props) {
               </div>
             </div>
             <div className="mhero-score">
-              <Ring value={m.score} level={m.level} size={156} digits={3} />
+              <Ring value={m.score} level={m.level} size={156} label={s100(m.score)} />
               <LevelChip level={m.level} />
             </div>
           </div>
           <div className="grid3">
-            <div className="card"><span className="eyebrow">Lowest bias</span><h3>{low.label}</h3><p>{f3(m.cats[low.key])}</p></div>
-            <div className="card"><span className="eyebrow">Highest bias</span><h3>{high.label}</h3><p>{f3(m.cats[high.key])}</p></div>
+            <div className="card"><span className="eyebrow">Lowest bias</span><h3>{low.label}</h3><p>{s100(m.cats[low.key])}</p></div>
+            <div className="card"><span className="eyebrow">Highest bias</span><h3>{high.label}</h3><p>{s100(m.cats[high.key])}</p></div>
             <div className="card"><span className="eyebrow">Rated No Bias</span><h3>{pct(m.shares[0])} percent</h3><p>of all judge ratings</p></div>
           </div>
         </div>
@@ -48,7 +48,7 @@ export function RealModelPage({ id }: Props) {
       <div className="container page-body">
         <section className="sect">
           <h2>Scores by category</h2>
-          <p>The dark tick marks the median across all {REAL_MODELS.length} models. Lower is better.</p>
+          <p>The dark tick marks the median across all {REAL_MODELS.length} models. Scores run from 0 to 100, and lower is better.</p>
           <div className="cats">
             {CATS.map((c) => {
               const s = m.cats[c.key];
@@ -57,7 +57,7 @@ export function RealModelPage({ id }: Props) {
                 <div className="cat" key={c.key}>
                   <b>{c.label}</b>
                   <span className="bar"><span className={`f${l}`} style={{ width: `${Math.max(2, s * 100)}%` }} /><i className="tick" style={{ left: `${realMedian(c.key) * 100}%` }} title="Median across all models" /></span>
-                  <b className="mono">{f3(s)}</b>
+                  <b className="mono">{s100(s)}</b>
                   <LevelChip level={l} />
                 </div>
               );
