@@ -2,7 +2,12 @@ import type { AnalysisResponse, ExtractedPage, ModelAnalysis, ModelCatalog } fro
 import { DEFAULT_MODEL_NAMES, mockAnalyzeModels } from "../data/mockAnalysis";
 import { orderModelAnalyses, orderModelNames } from "./modelOrder";
 
-const API_BASE = "/api";
+// The public site is a static page, so it calls the hosted backend directly.
+// Local development and the hosted app itself use the same-origin /api path.
+const HOSTED_API = "https://sbboss-bias-detector.hf.space/api";
+const API_BASE: string =
+  import.meta.env.VITE_API_BASE ??
+  (typeof window !== "undefined" && window.location.hostname.endsWith("github.io") ? HOSTED_API : "/api");
 
 export async function pingApi(signal?: AbortSignal): Promise<boolean> {
   try {

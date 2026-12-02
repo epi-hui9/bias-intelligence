@@ -149,7 +149,7 @@ npm run build:single   # one self-contained HTML file in dist-single/
 
 ## Preview without installing
 
-`preview/index.html` is a self-contained build of the current frontend (sample data). Open it through the link in the pull request or branch description.
+The published site is `docs/index.html`, a self-contained build of the current frontend. Build it with `npm run build:single` and copy `dist-single/index.html` to `docs/index.html`. The writing tool on that page calls the hosted backend directly; set `VITE_API_BASE` to point it at another backend.
 
 ## Data source toggle
 
