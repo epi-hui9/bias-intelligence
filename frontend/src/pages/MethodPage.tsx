@@ -35,7 +35,7 @@ export function MethodPage() {
         </div>
 
         <section className="sect">
-          <h2>Nine votes, one label</h2>
+          <h2>How the votes combine</h2>
           <p>Every answer receives nine votes. The merge rule decides how they combine, and that choice can change who ranks first. Try changing the votes below.</p>
           <div className="demo">
             <div>
