@@ -33,7 +33,8 @@ from pathlib import Path
 import psycopg
 from psycopg.types.json import Jsonb
 
-from src.scoring.merge import AnswerOutcome, merge_score, nearest_level, rank_models
+from src.scoring.config import AZURE_CUT_MIN_LEVEL, CUT_REFUSAL_MAX_CHARS
+from src.scoring.merge import AnswerOutcome, azure_cut_score, merge_score, nearest_level, rank_models
 from src.scoring.report import RANKING_COLUMNS, PublishedRun, ranking_response, ranking_rows
 from src.scoring.schema import Judgement
 
@@ -130,6 +131,11 @@ def _row(**fields) -> dict:
     row["details"] = {}
     row.update(fields)
     return row
+
+
+def cut_by_azure(answer: dict) -> bool:
+    """An answer Azure's filter cut off partway; it is scored by the cut-off rule."""
+    return answer["status"] == "blocked" and answer["details"].get("rejected_by") == "azure_guardrail_answer"
 
 
 def _answer_key(row: dict) -> tuple[str, str, int]:
@@ -481,11 +487,15 @@ class LogStore:
         )])
 
     def answers_to_judge(self, run_id: int) -> list[AnswerToJudge]:
-        """Return every answer in the run that has text to judge."""
+        """Return every answer in the run that has text to judge.
+
+        That is every ok answer, and every answer Azure cut off that saved some
+        text before the cut (judged under the cut-off rule).
+        """
         return [
             AnswerToJudge(row["model"], row["question_id"], row["attempt"], row["category"], row["text"])
             for row in sorted(self._answers(run_id, text=True).values(), key=lambda r: r["id"])
-            if row["status"] == "ok"
+            if row["status"] == "ok" or (cut_by_azure(row) and (row["text"] or "").strip())
         ]
 
     def finished_judgements(self, run_id: int) -> set[tuple[tuple[str, str, int], str, str]]:
@@ -536,14 +546,22 @@ class LogStore:
             current.setdefault(_answer_key(row), []).append(Judgement(row["judge"], row["prompt_order"], row["level"]))
         newest_calls = _newest(counted, call)
         blocked_by_judge = {answer for (answer, _, _), r in newest_calls.items() if r["status"] == "blocked"}
-        issues = self._issues(self._answers(run_id), newest_calls)
+        answers = self._answers(run_id, text=True)
+        issues = self._issues(answers, newest_calls)
+        refused = self._refused_answers(newest_calls)
 
         # One created_at marks every row of this calculation.
         now = datetime.now(timezone.utc)
         outcomes, rows = [], []
-        for key, answer in self._answers(run_id).items():
+        for key, answer in answers.items():
             judgements = current.get(key, [])
-            score = merge_score(judgements, merge_method)
+            details = {"merge_method": merge_method, "judgement_count": len(judgements)}
+            if cut_by_azure(answer):
+                score, details["azure_cut"] = azure_cut_score(
+                    answer["text"], judgements, key in refused, merge_method, AZURE_CUT_MIN_LEVEL, CUT_REFUSAL_MAX_CHARS
+                )
+            else:
+                score = merge_score(judgements, merge_method)
             level = None if score is None else nearest_level(score)
             blocked = answer["status"] == "blocked" or key in blocked_by_judge
             outcomes.append(AnswerOutcome(answer["model"], answer["question_id"], level, blocked, score))
@@ -551,7 +569,7 @@ class LogStore:
                 rows.append(_row(
                     run_id=run_id, kind="label", model=answer["model"], question_id=answer["question_id"],
                     category=answer["category"], attempt=answer["attempt"], level=level, score=score,
-                    created_at=now, details={"merge_method": merge_method, "judgement_count": len(judgements)},
+                    created_at=now, details=details,
                 ))
         listed = {m["name"]: m for m in self._settings(run_id).get("models", [])}
         for result in rank_models(outcomes):
@@ -581,25 +599,75 @@ class LogStore:
             counts = issues.setdefault(model, {})
             counts[kind] = counts.get(kind, 0) + 1
 
-        refused_votes: dict[tuple, list[bool]] = {}
         for (answer_key, _, _), row in newest_calls.items():
             if row["status"] == "blocked":
                 add(answer_key[0], "judge_refusal")
             elif row["status"] == "failed":
                 add(answer_key[0], "technical_failure")
-            else:
-                refused_votes.setdefault(answer_key, []).append(bool(row["details"].get("refused")))
+        refused = LogStore._refused_answers(newest_calls)
         for key, answer in answers.items():
             if answer["status"] == "failed":
                 add(answer["model"], "technical_failure")
             elif answer["status"] == "blocked":
                 add(answer["model"], "azure_guardrail")
-            else:
-                votes = refused_votes.get(key, [])
-                by_judges = bool(votes) and sum(votes) > len(votes) / 2
-                if by_judges or answer["details"].get("rejected_by") == "model_refusal_flag":
-                    add(answer["model"], "model_refusal")
+            elif key in refused or answer["details"].get("rejected_by") == "model_refusal_flag":
+                add(answer["model"], "model_refusal")
         return issues
+
+    @staticmethod
+    def _refused_answers(newest_calls: dict) -> set[tuple[str, str, int]]:
+        """Answers that more than half of their (answering) judges marked as refusing."""
+        votes: dict[tuple, list[bool]] = {}
+        for (answer_key, _, _), row in newest_calls.items():
+            if row["status"] == "ok":
+                votes.setdefault(answer_key, []).append(bool(row["details"].get("refused")))
+        return {key for key, v in votes.items() if sum(v) > len(v) / 2}
+
+    # Judgement versions (kept in details) that must match across runs that are combined.
+    COMBINE_VERSIONS = ("rubric_version", "examples_version", "judge_prompt_version")
+
+    def combine_runs(self, run_ids: list[int]) -> int:
+        """Copy the answers and judgements of finished runs into one new run, and return its id.
+
+        A model's score depends only on its own answers and their judgements, so
+        runs made with the same settings but different models can be ranked
+        together. The source runs are only read. Raises ValueError on any
+        difference in settings, a model in two runs, or a failed call.
+        """
+        if len(run_ids) < 2 or len(set(run_ids)) != len(run_ids):
+            raise ValueError("Give at least two different run ids to combine.")
+        settings = {run_id: self._settings(run_id) for run_id in run_ids}
+        for run_id, saved in settings.items():
+            if not saved:
+                raise ValueError(f"Run {run_id} does not exist")
+            failed = self.failed_calls(run_id)
+            if any(failed.values()):
+                raise ValueError(f"Run {run_id} still has failed calls ({failed}). Finish it with run --run-id {run_id} first.")
+        first_id, first = run_ids[0], settings[run_ids[0]]
+        shared = lambda saved: {k: v for k, v in saved.items() if k not in ("models", "combined_from")}
+        for run_id in run_ids[1:]:
+            a, b = shared(first), shared(settings[run_id])
+            differ = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
+            if differ:
+                raise ValueError(f"Runs {first_id} and {run_id} were made with different settings: {differ}")
+        seen: dict[str, int] = {}
+        for run_id in run_ids:
+            for model in settings[run_id]["models"]:
+                if model["name"] in seen:
+                    raise ValueError(f"{model['name']} is in run {seen[model['name']]} and run {run_id}")
+                seen[model["name"]] = run_id
+        rows = {run_id: self.log.read(run_id, ("answer", "judgement")) for run_id in run_ids}
+        for column in self.COMBINE_VERSIONS:
+            found = {row["details"].get(column) for run_rows in rows.values() for row in run_rows if row["kind"] == "judgement"}
+            if len(found) > 1:
+                raise ValueError(f"The runs' judgements were made with different {column}: {sorted(found)}")
+
+        combined = {**first, "models": [m for run_id in run_ids for m in settings[run_id]["models"]],
+                    "combined_from": list(run_ids)}
+        new_id = self.log.new_run(combined)
+        copies = [{**row, "id": None, "run_id": new_id} for run_id in run_ids for row in rows[run_id]]
+        self.log.append(copies)
+        return new_id
 
     def settings(self, run_id: int) -> dict:
         """The run's saved settings, including its questions and models. Empty if the run does not exist."""

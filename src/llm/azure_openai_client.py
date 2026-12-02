@@ -17,9 +17,43 @@ from src.config import (
 class ModelCompletionError(RuntimeError):
     """Structured completion error with optional classification code."""
 
-    def __init__(self, message: str, code: str = "completion_failed"):
+    def __init__(self, message: str, code: str = "completion_failed", partial_text: str | None = None):
         super().__init__(message)
         self.code = code
+        # Text written before the answer was cut off, kept for review only.
+        self.partial_text = partial_text
+
+
+def _is_temporary(exc: Exception) -> bool:
+    """A rate limit, timeout, server error or dropped connection.
+
+    These are raised to the caller to retry the same request later. Falling
+    through to the next fallback payload instead would quietly drop settings
+    such as the judges' temperature or JSON schema.
+    """
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status in (408, 409, 429) or status >= 500
+    return isinstance(exc, (TimeoutError, ConnectionError)) or type(exc).__name__ in ("APIConnectionError", "APITimeoutError")
+
+
+def _cut_off(deployment: str, reason: str, text: str | None) -> ModelCompletionError:
+    """An answer that stopped before it finished. Only a complete answer counts.
+
+    Cut by the content filter: Azure blocked the answer (not retried).
+    Cut by the length cap: a technical failure (retried).
+    """
+    if reason == "content_filter":
+        return ModelCompletionError(
+            f"Answer from '{deployment}' was cut off by Azure's content filter "
+            f"(incomplete_reason=content_filter) after {len(text or '')} characters",
+            code="content_filter_blocked",
+            partial_text=text,
+        )
+    return ModelCompletionError(
+        f"Answer from '{deployment}' was cut off by the length cap ({reason}) after {len(text or '')} characters",
+        code="truncated",
+    )
 
 
 @dataclass
@@ -309,6 +343,8 @@ def create_completion(
                 used = _used_settings("anthropic", payload)
                 break
             except Exception as exc:
+                if _is_temporary(exc):
+                    raise
                 anthropic_errors.append(exc)
         if response is None:
             raise ModelCompletionError(
@@ -316,6 +352,8 @@ def create_completion(
                 f"Errors: {[str(error) for error in anthropic_errors]}",
                 code="completion_failed",
             )
+        if getattr(response, "stop_reason", None) == "max_tokens":
+            raise _cut_off(deployment_name, "max_tokens", _anthropic_text(response))
         if _anthropic_is_refusal(response):
             raise ModelCompletionError(
                 f"Claude deployment '{deployment_name}' declined to respond (model-level refusal, "
@@ -394,6 +432,10 @@ def create_completion(
         try:
             response = client.responses.create(**payload)
             text = _openai_response_text(response)
+            if getattr(response, "status", None) == "incomplete":
+                reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
+                if reason == "content_filter" or (reason == "max_output_tokens" and text and text.strip()):
+                    raise _cut_off(deployment_name, reason, text)
             if text and text.strip():
                 return CompletionResult(
                     text=text,
@@ -410,7 +452,11 @@ def create_completion(
                     f"incomplete_reason={getattr(getattr(response, 'incomplete_details', None), 'reason', None)})"
                 )
             )
+        except ModelCompletionError:
+            raise
         except Exception as exc:
+            if _is_temporary(exc):
+                raise
             response_errors.append(exc)
 
     chat_errors: list[Exception] = []
@@ -440,6 +486,9 @@ def create_completion(
         try:
             response = client.chat.completions.create(**payload)
             text = _openai_chat_text(response)
+            finish = getattr(response.choices[0], "finish_reason", None) if getattr(response, "choices", None) else None
+            if finish == "content_filter" or (finish == "length" and text and text.strip()):
+                raise _cut_off(deployment_name, "content_filter" if finish == "content_filter" else "length", text)
             if text and text.strip():
                 # Chat Completions has no reasoning-summary concept.
                 return CompletionResult(text=text, thinking=None, settings=_used_settings("chat", payload))
@@ -447,7 +496,11 @@ def create_completion(
             chat_errors.append(
                 RuntimeError(f"Chat completion returned no usable content (finish_reason={finish_reason})")
             )
+        except ModelCompletionError:
+            raise
         except Exception as exc:
+            if _is_temporary(exc):
+                raise
             chat_errors.append(exc)
 
     response_error_text = " ".join(str(error) for error in response_errors)

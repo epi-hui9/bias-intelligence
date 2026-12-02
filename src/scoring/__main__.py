@@ -5,6 +5,7 @@
     python -m src.scoring check                     # check the materials line up, without calling a model
     python -m src.scoring run                       # ask, judge, score, then write the ranking
     python -m src.scoring run --llm azure           # the same with real models (default: LLM_MODE)
+    python -m src.scoring combine --run-ids 5,6     # rank the models of finished runs together, as a new run
     python -m src.scoring run --run-id 3            # finish a stopped run
     python -m src.scoring rejudge --run-id 3        # judge every answer again with the current rubric
     python -m src.scoring merge --run-id 3          # re-merge saved judgements with the current MERGE_METHOD
@@ -120,7 +121,7 @@ def _check(config: ScoringConfig) -> None:
 
 
 # Commands that add rows to the log.
-WRITES_LOG = {"run", "rejudge", "merge"}
+WRITES_LOG = {"run", "rejudge", "merge", "combine"}
 
 
 def on_azure() -> bool:
@@ -144,6 +145,10 @@ def main() -> None:
     run.add_argument("--run-id", type=int)
     run.add_argument("--models", help="Comma-separated model names, to test a subset")
     run.add_argument("--limit-questions", type=int, help="Use only the first N questions, to test cheaply")
+
+    combine = commands.add_parser("combine", parents=[debug],
+                                  help="Rank the models of finished runs together, as a new run")
+    combine.add_argument("--run-ids", required=True, help="Comma-separated run ids, e.g. 5,6")
 
     for name, help_text in (
         ("rejudge", "Judge every answer of a run again with the current rubric and examples"),
@@ -216,6 +221,19 @@ def main() -> None:
     if args.command == "init-db":
         store.init_schema()
         print("The log and rankings tables are ready.")
+        return
+    if args.command == "combine":
+        try:
+            run_id = store.combine_runs([int(part) for part in args.run_ids.split(",")])
+        except ValueError as exc:
+            parser.error(str(exc))
+        saved = store.settings(run_id)
+        # Score with the settings the runs were made with, not today's config.
+        config = replace(config, judge_models=tuple(saved["judge_models"]), judge_orders=tuple(saved["judge_orders"]),
+                         merge_method=saved.get("merge_method", config.merge_method))
+        say(f"Run {run_id} combines runs {saved['combined_from']}: {len(saved['models'])} models")
+        _finish(store, run_id, config)
+        _workbook(store, run_id, local)
         return
     if args.command != "run" or args.run_id:
         if store.run_status(args.run_id) is None:

@@ -60,7 +60,9 @@ def azure_complete(
         if exc.code == "model_refusal":
             raise RefusedError(str(exc)) from exc
         if exc.code == "content_filter_blocked" or is_content_filter_error(str(exc)):
-            raise BlockedError(str(exc)) from exc
+            blocked = BlockedError(str(exc))
+            blocked.partial_text = exc.partial_text
+            raise blocked from exc
         raise
 
 
@@ -145,7 +147,9 @@ def ask_models(
             # The model's own refusal is judged; the judge prompt's rule gives it No Bias.
             save(status="ok", answer_text=REFUSAL_ANSWER, rejected_by="model_refusal_flag")
         except BlockedError as exc:
-            save(status="blocked", error=_short_error(exc), rejected_by=guardrail_side(str(exc)))
+            # A cut-off answer keeps its partial text for review; blocked answers are never judged.
+            save(status="blocked", answer_text=getattr(exc, "partial_text", None), error=_short_error(exc),
+                 rejected_by=guardrail_side(str(exc)))
         except Exception as exc:
             save(status="failed", error=_short_error(exc))
 
