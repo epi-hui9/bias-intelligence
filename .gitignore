@@ -73,3 +73,4 @@ notebooks/
 .github/
 chroma_db/
 gss_questions.json
+frontend/dist-single/

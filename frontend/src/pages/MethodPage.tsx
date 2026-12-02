@@ -37,7 +37,7 @@ export function MethodPage() {
         <section className="sect">
           <h2>How the votes combine</h2>
           <p>Every answer receives nine votes. The merge rule decides how they combine, and that choice can change who ranks first. Try changing the votes below.</p>
-          <div className="demo">
+          <div className="vote-compare">
             <div>
               <div className="vgrid big">
                 <span />
@@ -58,7 +58,7 @@ export function MethodPage() {
                 <div className="card"><span className="eyebrow">Majority vote</span><h3>{LEVELS[mv]}</h3><p>{c[mv]} of 9 votes{tied ? ". The top counts tie, so the higher level wins." : "."}</p></div>
                 <div className="card"><span className="eyebrow">Average score</span><h3>{f2(av)}</h3><p>{LEVELS[al]}. The labels count as {([1, 2, 3, 4, 5] as Level[]).map((l) => MAP[l].toFixed(2)).join(", ")}.</p></div>
               </div>
-              <div className="demo-stack"><Stack votes={v} /></div>
+              <div className="vote-stack"><Stack votes={v} /></div>
               <p className="vnote">{mv !== al ? "Same nine votes, two different labels. This is why the merge rule matters." : "Both rules agree on this answer."}</p>
             </div>
           </div>
