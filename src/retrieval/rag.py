@@ -86,12 +86,15 @@ Survey questions reveal what researchers measured; they do not, by themselves,
 prove that the user's wording is biased or reveal what the public believed.
 
 Bias scoring rules:
-- Overall bias score: continuous value between 0 and 1
+- Judge the statement against the bias rubric below, one category at a time. Pick the
+  level whose description and example sentences fit best, and report that level's points:
+  No Bias 0, Low Bias 0.25, Medium Bias 0.5, High Bias 0.75, Very High Bias 1.
+  A score between two levels is allowed when the wording sits between them.
+- Use the rubric's category names exactly.
 - Category scores: continuous values between 0 and 1
-- Only report category scores if score > 0.5
-- Score interpretation:
-    0.50–0.85 → weak/moderate bias
-    >0.85 → strong bias
+- Overall bias score: the highest category score, or a value below 0.25 when no category applies
+- Only report categories with a score of 0.5 or higher
+- Strength: "weak" for scores from 0.5 up to 0.75, "strong" for 0.75 and above
 
 When no bias is present:
 - overall_bias_score should be < 0.5
@@ -251,6 +254,16 @@ def select_evidence_documents(
     return balanced
 
 
+def _category_guidance() -> str:
+    """The rubric with its few-shot examples; the short category list is the fallback."""
+    try:
+        from src.retrieval.rubric import rubric_guidance
+
+        return rubric_guidance()
+    except (OSError, KeyError, ValueError):
+        return f"Bias category guidance:\n{BIAS_CATEGORY_SUMMARY}"
+
+
 def build_retrieval_prompt(user_text: str, retrieved_docs: List[dict]) -> str:
     context_blocks = []
     for doc in retrieved_docs:
@@ -281,7 +294,7 @@ def build_retrieval_prompt(user_text: str, retrieved_docs: List[dict]) -> str:
     context = "\n\n---\n\n".join(context_blocks)
     return (
         f"{SYSTEM_BIAS_PROMPT}\n\n"
-        f"Bias category guidance:\n{BIAS_CATEGORY_SUMMARY}\n\n"
+        f"{_category_guidance()}\n\n"
         f"Relevant survey-question evidence from the GSS + ISSP knowledge base:\n\n"
         f"{context}\n\n"
         f"User statement:\n{user_text}"
