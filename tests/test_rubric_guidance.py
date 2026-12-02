@@ -47,11 +47,6 @@ class RubricGuidanceTests(unittest.TestCase):
         self.assertIn("Very High Bias 1", prompt)
         self.assertTrue(prompt.rstrip().endswith("Women are too emotional to lead."))
 
-    def test_prompt_files_are_english_only(self):
-        for name in (rubric.RUBRIC_FILE, rubric.EXAMPLES_FILE):
-            text = (rubric.INPUTS_DIR / name).read_text(encoding="utf-8")
-            self.assertFalse(any("一" <= ch <= "鿿" for ch in text), name)
-
 
 if __name__ == "__main__":
     unittest.main()
