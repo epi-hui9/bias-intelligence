@@ -7,6 +7,19 @@ type Props = {
 export function About({ onStart }: Props) {
   return (
     <section className="about" id="about" aria-labelledby="about-title">
+      <div className="container about-video">
+        <div className="about-video-frame">
+          <iframe
+            src="https://drive.google.com/file/d/1Maj0uZhr2s23uij-TNO4gCsE4wtMWo4U/preview"
+            title="Bias Intelligence project video by Yifei Zhu"
+            allow="autoplay; fullscreen"
+            allowFullScreen
+            loading="lazy"
+          />
+        </div>
+        <p className="about-video-credit">Video by Yifei Zhu</p>
+      </div>
+
       <div className="container about-grid">
         <div className="about-intro">
           <p className="about-kicker">Our purpose</p>
